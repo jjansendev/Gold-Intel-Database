@@ -78,7 +78,6 @@ def _i(v, default=0) -> int:
 
 def build_recipes(t: dict[str, list[dict]]) -> dict:
     """t: table name -> rows. Returns the recipes.json payload (without timestamps)."""
-    skill_names = {_i(r["ID"]): r.get("DisplayName_lang") or "" for r in t["SkillLine"]}
     names = {_i(r["ID"]): r.get("Name_lang") or "" for r in t["SpellName"]}
     effects: dict[int, list[dict]] = defaultdict(list)
     for r in t["SpellEffect"]:

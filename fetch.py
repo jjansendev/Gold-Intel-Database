@@ -157,12 +157,19 @@ def fetch_item(api: Api, iid: int, now: int) -> dict:
 # Mirrors Gold Intel's own rules exactly (core/goldintel/market/stats.py snapshot_stats,
 # history.py rollup_day, demand.py record_pair); core/tests/test_hub_history.py checks parity.
 
+PER_AUCTION_MODIFIERS = frozenset({28})   # describe the single auction, not the item (Gold Intel GI-033)
+
+
 def _variant(item: dict) -> str | None:
-    bl, mods = item.get("bonus_lists") or [], item.get("modifiers") or []
+    """Item variant key exactly as Gold Intel's ingest/variants.blizzard makes it (parity test:
+    core/tests/test_data_repo_parity.py): bonus ids sorted, modifiers without the per-auction ones,
+    sorted as text. Keys that differ from the app's never join its pages."""
+    bl = sorted(int(b) for b in (item.get("bonus_lists") or []) if str(b).lstrip("-").isdigit())
+    mods = sorted(((m.get("type"), m.get("value")) for m in (item.get("modifiers") or []) if isinstance(m, dict)
+                   and m.get("type") not in PER_AUCTION_MODIFIERS), key=lambda x: (str(x[0]), str(x[1])))
     if not bl and not mods:
         return None
-    mod_s = ",".join(f"{m.get('type')}={m.get('value')}" for m in sorted(mods, key=lambda m: (m.get("type"), m.get("value"))))
-    return "bz:" + ".".join(str(b) for b in sorted(bl)) + ";" + mod_s
+    return "bz:" + ".".join(str(b) for b in bl) + ";" + ",".join(f"{t}={v}" for t, v in mods)
 
 
 def _int(v):

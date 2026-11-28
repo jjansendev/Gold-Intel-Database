@@ -171,7 +171,7 @@ def classify_pair(before: dict, after: dict, gap_ms: int, commodity: bool,
         # From the new listings that were seen and how fast listings like them go, estimate how many
         # weren't (a listing up for u hours of the gap survives with chance e^(-lam*u)).
         prev_max = max_id_before
-        invisible = 0.0
+        invisible = invisible_value = 0.0
         for ref, qty, unit, _ in (a if g <= CLOSE_GAP_H else ()):
             if ref in seen_before or _id(ref) <= prev_max:
                 continue
@@ -179,9 +179,15 @@ def classify_pair(before: dict, after: dict, gap_ms: int, commodity: bool,
             if lam <= 0:
                 continue
             surv = (1 - math.exp(-lam * g)) / (lam * g)          # mean of e^(-lam*u), u uniform in [0, g]
-            invisible += qty * (1 / max(surv, 0.2) - 1) * (1.0 if near(unit) else w_high)
-        invisible = min(invisible, 2.0 * sum(q for r, q, _, _ in a if r not in seen_before))
+            n_inv = qty * (1 / max(surv, 0.2) - 1) * (1.0 if near(unit) else w_high)
+            invisible += n_inv
+            invisible_value += n_inv * (unit or 0)               # valued like the listings they resemble
+        cap_inv = 2.0 * sum(q for r, q, _, _ in a if r not in seen_before)
+        if invisible > cap_inv:
+            invisible_value *= cap_inv / invisible
+            invisible = cap_inv
         est += invisible
+        sold_value += invisible_value       # counted sales carry their value: the "sold around" price isn't biased low
         out[key] = [round(est, 2), partial, partial + early + amb_units, partial, early, cancels, amb_units,
                     events, gap_ms, 1, rough, gap_ms, round(sold_value)]
     return out
