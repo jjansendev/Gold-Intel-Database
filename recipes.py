@@ -219,6 +219,20 @@ APPLY_AURA, TRIGGER_ON_EQUIP = 6, 1
 SCHOOLS = {2: "holy", 4: "fire", 8: "nature", 16: "frost", 32: "shadow", 64: "arcane"}
 
 
+def _aura_amount(r: dict) -> int:
+    """An aura row's amount: EffectBasePointsF (a float, the full amount) when the row has a value there,
+    else the legacy EffectBasePoints, +1 when EffectDieSides > 0 (1.12-style base points)."""
+    f = r.get("EffectBasePointsF")
+    if f not in (None, ""):
+        try:
+            v = float(f)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v:
+            return int(round(v))
+    return _i(r.get("EffectBasePoints")) + (1 if _i(r.get("EffectDieSides")) > 0 else 0)
+
+
 def _aura_stat(aura: int, misc: int) -> str | None:
     """Equip-spell aura -> stat key (Classic aura ids). Unknown auras -> None (not counted)."""
     if aura == 13:                           # MOD_DAMAGE_DONE: school mask
@@ -233,7 +247,7 @@ def _aura_stat(aura: int, misc: int) -> str | None:
             49: "dodge", 47: "parry", 51: "block", 158: "blockval", 115: "heal"}.get(aura)
 
 
-GEAR_VERSION = 4              # bump to rebuild the gear fields on the next run
+GEAR_VERSION = 5              # bump to rebuild the gear fields on the next run (5: equip auras from EffectBasePointsF)
 DAMAGE_TABLES = ("ItemDamageOneHand", "ItemDamageOneHandCaster", "ItemDamageTwoHand", "ItemDamageTwoHandCaster",
                  "ItemDamageRanged", "ItemDamageThrown", "ItemDamageWand")
 CASTER_WEAPON_FLAG = 0x200                   # ItemSparse Flags_1
@@ -328,14 +342,22 @@ def build_gear(t: dict[str, list[dict]], sparse: dict[int, dict], item_cls: dict
     dmg_tab = {n: {_i(r.get("ItemLevel")): r for r in t.get(n) or []} for n in DAMAGE_TABLES}
     # equip spells -> stat auras
     fx_of_spell: dict[int, list[tuple[str, int]]] = defaultdict(list)
-    for r in t.get("SpellEffect") or []:
+    se_rows = t.get("SpellEffect") or []
+    se_cols = set(se_rows[0].keys()) if se_rows else set()
+    # GB-197 (offline check D-01): this build names the amount EffectBasePointsF (as the CREATE_ITEM read
+    # above does); older exports EffectBasePoints (+1 with die sides). The log names the real columns.
+    amount_col = "EffectBasePointsF" if "EffectBasePointsF" in se_cols else (
+        "EffectBasePoints" if "EffectBasePoints" in se_cols else None)
+    print("recipes: SpellEffect columns:", ",".join(sorted(se_cols)), "| equip-aura amount from:", amount_col)
+    for r in se_rows:
         if _i(r.get("DifficultyID")) or _i(r.get("Effect")) != APPLY_AURA:
             continue
         key = _aura_stat(_i(r.get("EffectAura")), _i(r.get("EffectMiscValue_0")))
         if key:
-            v = _i(r.get("EffectBasePoints")) + (1 if _i(r.get("EffectDieSides")) > 0 else 0)
+            v = _aura_amount(r)
             if v:
                 fx_of_spell[_i(r["SpellID"])].append((key, v))
+    print("recipes: equip-aura spells with a stat:", len(fx_of_spell))
     equip_spells: dict[int, list[int]] = defaultdict(list)
     effects = {_i(r["ID"]): r for r in t.get("ItemEffect") or []}
     links = [(_i(r["ItemID"]), _i(r["ItemEffectID"])) for r in t.get("ItemXItemEffect") or []]
