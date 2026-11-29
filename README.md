@@ -4,6 +4,8 @@ Hourly auction-house snapshots for **World of Warcraft: Forever (US)**, fetched 
 
 **Attribution:** auction data from the Blizzard Battle.net API. Not affiliated with or endorsed by Blizzard Entertainment. Free to use; never sold.
 
+If this data helps you, you can [sponsor its upkeep on GitHub](https://github.com/sponsors/jjansendev).
+
 ## What's here
 - `main` branch: `fetch.py` (stdlib Python) and the workflow `.github/workflows/snapshot.yml`.
 - `data` branch, replaced on every run:
