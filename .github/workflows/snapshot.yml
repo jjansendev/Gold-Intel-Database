@@ -2,15 +2,23 @@ name: Auction snapshot
 
 on:
   schedule:
-    # GitHub runs scheduled jobs late or skips them (hourly cron fired every 4-10 h), so each run
-    # stays up ~5.5 h and takes a snapshot every hour itself. Hourly snapshots are what make the
-    # demand numbers trustworthy (auctions last 2/8/24 h).
+    # GitHub runs scheduled jobs late or skips them (in the first two weeks this cron fired 1-3
+    # times a day, not 8), so each run stays up ~5.5 h, takes a snapshot every hour itself, and then
+    # starts its own successor (job "continue"). The schedule is the safety net that restarts the
+    # chain if a run dies. Hourly snapshots are what make the demand numbers trustworthy
+    # (auctions last 2/8/24 h).
     - cron: "23 */3 * * *"
-  workflow_dispatch: {}          # "Run workflow" button for a manual run
+  workflow_dispatch:             # "Run workflow" button: one round by default
+    inputs:
+      loop_minutes:
+        description: "Keep fetching hourly for this many minutes (0 = one round)"
+        required: false
+        default: "0"
 
-permissions:
-  contents: write                # push the data branch, nothing else
+permissions: {}                  # each job asks for exactly what it needs
 
+# One run at a time, never cancelled half-way: a second run waits (GitHub keeps one waiting run).
+# publish.sh adds a second guard: it only pushes while the data branch is where this job last saw it.
 concurrency:
   group: snapshot
   cancel-in-progress: false
@@ -19,23 +27,49 @@ jobs:
   snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: write            # push the data branch, nothing else
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # the token is only handed to the publish step
 
       - name: Get the current data branch
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone -q --depth 1 --branch data \
-            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data-old || mkdir -p data-old
-          rm -rf data-old/.git
-          mkdir -p data && cp -a data-old/. data/
+          set -euo pipefail
+          url="https://github.com/${GITHUB_REPOSITORY}.git"     # public repository: reading needs no token
+          mkdir -p data
+          head=""
+          rc=0
+          head=$(git ls-remote --exit-code "$url" refs/heads/data | cut -f1) || rc=$?
+          if [ "$rc" = "2" ]; then
+            echo "no data branch yet: starting empty (first run)"
+          elif [ "$rc" != "0" ] || [ -z "$head" ]; then
+            echo "::error::could not read the data branch; stopping rather than publish over 30 days of history"
+            exit 1
+          else
+            ok=""
+            for try in 1 2 3; do
+              rm -rf data-old
+              if git clone -q --depth 1 --branch data "$url" data-old; then ok=1; break; fi
+              sleep $(( try * 20 ))
+            done
+            if [ -z "$ok" ]; then
+              echo "::error::could not download the data branch; stopping rather than publish over it"
+              exit 1
+            fi
+            head=$(git -C data-old rev-parse HEAD)
+            rm -rf data-old/.git
+            cp -a data-old/. data/
+            rm -rf data-old
+          fi
+          printf '%s' "$head" > "$RUNNER_TEMP/data-head"
 
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - name: Fetch and publish every hour for ~5.5 h
+      - name: Fetch and publish every hour
         env:
           # The client ID isn't secret, so a repository *variable* works too; the client secret must be a secret.
           BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID || vars.BLIZZARD_CLIENT_ID }}
@@ -44,24 +78,87 @@ jobs:
           RULESET: "1"           # 1 PvP, 2 Normal, 3 RP, 15 RP-PvP (all currently return the same houses)
           KEEP_HOURS: "24"
           HISTORY_DAYS: "30"     # daily history; Blizzard's terms: refresh or delete within 30 days
+          MAX_RUN_MINUTES: "30"  # a round never runs into the next hour (or the job past its timeout)
           FOREVER_BUILD: ${{ vars.FOREVER_BUILD || '1.60.1.71139' }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LOOP_MINUTES: ${{ github.event_name == 'workflow_dispatch' && '0' || '330' }}
+          LOOP_MINUTES: ${{ github.event_name == 'workflow_dispatch' && (inputs.loop_minutes || '0') || '330' }}
         run: |
+          set -uo pipefail
+          set +x                                   # never echo commands: the push URL carries the token
+          case "$LOOP_MINUTES" in ''|*[!0-9]*) LOOP_MINUTES=0 ;; esac
+          [ "$LOOP_MINUTES" -gt 330 ] && LOOP_MINUTES=330
           start=$(date +%s)
-          publish() {
-            ( cd data && rm -rf .git && git init -q -b data \
-              && git config user.name "github-actions[bot]" \
-              && git config user.email "41898282+github-actions[bot]@users.noreply.github.com" \
-              && git add -A && git commit -q -m "Snapshot $(date -u +%Y-%m-%dT%H:%MZ)" \
-              && git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data:data \
-              && du -sh . | cut -f1 | xargs echo "data branch size:" )
-          }
+          rounds=0; fetched=0; published=0
           while true; do
-            python fetch.py --out data || echo "::warning::fetch failed this round"
-            python recipes.py --out data || echo "::warning::recipe database not refreshed"
-            publish || echo "::warning::publish failed this round"
+            rounds=$(( rounds + 1 ))
+            # fetch.py: 0 = something was fetched (partial failures are in the manifest and the job
+            # summary), 1 = nothing could be fetched, 2 = credentials missing
+            if python fetch.py --out data; then
+              fetched=$(( fetched + 1 ))
+            else
+              echo "::warning::round ${rounds}: nothing could be fetched"
+            fi
+            # the recipe database needs no credentials: it gets none
+            env -u BLIZZARD_CLIENT_ID -u BLIZZARD_CLIENT_SECRET -u TOKEN \
+              python recipes.py --out data || echo "::warning::recipe database not refreshed"
+            rc=0
+            REMOTE_URL="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              EXPECT_FILE="$RUNNER_TEMP/data-head" bash publish.sh data || rc=$?
+            if [ "$rc" = "0" ]; then
+              published=$(( published + 1 ))
+            else
+              echo "::warning::round ${rounds}: not published (publish.sh exit ${rc})"
+            fi
             elapsed=$(( ($(date +%s) - start) / 60 ))
             if [ $(( elapsed + 62 )) -gt "$LOOP_MINUTES" ]; then break; fi
             sleep $(( 3600 - ($(date +%s) - start) % 3600 ))
           done
+          {
+            echo "### Run: ${rounds} round(s), ${fetched} fetched something, ${published} published"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Fail (GitHub then e-mails the owner) only when the whole run produced nothing.
+          if [ "$fetched" = "0" ]; then
+            echo "::error::no round could fetch anything"
+            exit 1
+          fi
+          if [ "$published" = "0" ]; then
+            echo "::error::no round could be published"
+            exit 1
+          fi
+
+  # Keeps the pipeline going without any extra secret. Holds no Blizzard credentials and cannot push.
+  continue:
+    needs: snapshot
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write             # enable this workflow / start its next run; nothing else
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WORKFLOW: snapshot.yml
+    steps:
+      # GitHub disables scheduled workflows after 60 days without repository activity. Enabling the
+      # workflow through the API (a no-op while it is enabled) is what the keepalive tools do to
+      # reset that timer; it writes nothing to the repository.
+      - name: Keep the schedule enabled
+        continue-on-error: true
+        run: gh api --silent -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/enable"
+
+      # A scheduled or chained run that worked hands over to a successor, so snapshots stay hourly
+      # even when the cron is skipped. Not after a single manual round, not when CHAIN_RUNS is "off",
+      # and not after a failed run (that would restart at once and could spin: the cron restarts
+      # the chain instead). workflow_dispatch is one of the events the built-in token may trigger.
+      - name: Start the next run
+        if: ${{ needs.snapshot.result == 'success' && vars.CHAIN_RUNS != 'off' && (github.event_name == 'schedule' || (inputs.loop_minutes != '' && inputs.loop_minutes != '0')) }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          waiting=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs?per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID}) | select(.status != \"completed\")] | length")
+          if [ "$waiting" != "0" ]; then
+            echo "another run is already waiting or running: not starting one more"
+            exit 0
+          fi
+          gh workflow run "$WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "${GITHUB_REF_NAME}" -f loop_minutes=330
+          echo "next run started"

@@ -41,15 +41,6 @@ W_NEAR, W_HIGH, HIGH_RATIO = 0.8, 0.3, 1.2
 CLOSE_GAP_H = 3.0            # the buy-frontier rule and the never-seen estimate need snapshots this close
 
 
-def _exposure_before_expiry(lo: float, hi: float, g: float) -> float:
-    """E[min(r, g)] for r uniform on [lo, hi]: how long an auction could be bought before it expired."""
-    if g <= lo:
-        return g
-    if g >= hi or hi <= lo:
-        return (lo + hi) / 2
-    return ((g - lo) * (lo + g) / 2 + (hi - g) * g) / (hi - lo)
-
-
 def _id(ref) -> int:
     try:
         return int(str(ref).rsplit(":", 1)[-1])
@@ -188,7 +179,9 @@ def classify_pair(before: dict, after: dict, gap_ms: int, commodity: bool,
             invisible = cap_inv
         est += invisible
         sold_value += invisible_value       # counted sales carry their value: the "sold around" price isn't biased low
-        out[key] = [round(est, 2), partial, partial + early + amb_units, partial, early, cancels, amb_units,
+        # the upper bound includes the never-seen estimate, so sales_hi >= sales_est always (GB-064)
+        out[key] = [round(est, 2), partial, partial + early + amb_units + math.ceil(invisible - 1e-9), partial, early,
+                    cancels, amb_units,
                     events, gap_ms, 1, rough, gap_ms, round(sold_value)]
     return out
 
