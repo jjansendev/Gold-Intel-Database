@@ -1,0 +1,22 @@
+name: Research question
+description: A fact the team needs before deciding
+labels: ["type:research", "agent:research"]
+body:
+  - type: dropdown
+    id: workspace
+    attributes:
+      label: Workspace
+      description: Which AI Development OS workspace this belongs to
+      options: ["audio", "gaming", "shared-labs", "hub"]
+      default: 1 # aidos:workspace-default
+    validations: {required: true}
+  - type: textarea
+    id: question
+    attributes: {label: Question and what decision it unblocks}
+    validations: {required: true}
+  - type: textarea
+    id: sources
+    attributes: {label: Preferred / forbidden sources}
+  - type: input
+    id: budget
+    attributes: {label: Budget (USD or tokens)}

@@ -1,0 +1,19 @@
+# .github/workflows/knowledge-check.yml — copy into each live product repository.
+# Requires scripts/aidos-knowledge-check.sh (copy from Infrastructure/Migration/bash/).
+name: knowledge-check
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  knowledge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: write PR body
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+      - name: check
+        run: bash scripts/aidos-knowledge-check.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" "$RUNNER_TEMP/body.md"

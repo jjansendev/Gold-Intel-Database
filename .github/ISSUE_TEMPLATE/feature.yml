@@ -1,0 +1,30 @@
+name: Feature
+description: Propose a capability
+labels: ["type:feature"]
+body:
+  - type: dropdown
+    id: workspace
+    attributes:
+      label: Workspace
+      description: Which AI Development OS workspace this belongs to
+      options: ["audio", "gaming", "shared-labs", "hub"]
+      default: 1 # aidos:workspace-default
+    validations: {required: true}
+  - type: textarea
+    id: problem
+    attributes: {label: Problem and who it helps, description: "For Gold Intel: how does it help make gold?"}
+    validations: {required: true}
+  - type: textarea
+    id: acceptance
+    attributes: {label: Acceptance criteria}
+    validations: {required: true}
+  - type: checkboxes
+    id: zones
+    attributes:
+      label: Red zones touched
+      options:
+        - label: Audio thread / DSP maths
+        - label: Money / fee / economic model
+        - label: Database migration
+        - label: Auth, licensing, payments
+        - label: Public IDs, parameters, data formats
